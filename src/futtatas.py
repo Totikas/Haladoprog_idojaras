@@ -1,9 +1,7 @@
-import numpy as np
-
 from adat_feldolgozas_hofok import eves_atlagok
 from adat_lekeres import idojaras_lekeres
 from evszakok import evszakos_osszehasonlitas, evszakos_osszesites
-from ltsm_elorejelzes import modell
+from ltsm_elorejelzes import elorejelzes_szamitas
 
 
 if __name__ == "__main__":
@@ -45,18 +43,22 @@ if __name__ == "__main__":
     ).sort_values("Év")
     print(f"\nÉves időjárási adatok – {varos}")
     print(adatok.to_string(index=False, na_rep="–"))
-    atlagok = adatok["Átlaghőmérséklet (°C)"].to_numpy()
+    mutatok = [
+        ("Hőmérséklet", "Átlaghőmérséklet (°C)", "°C"),
+        ("Csapadék", "Éves csapadék (mm)", "mm"),
+        ("Szél", "Éves max. szélsebesség (km/h)", "km/h"),
+    ]
 
-    x = np.array([atlagok[i - 5:i] for i in range(5, len(atlagok))])
-    x = x.reshape(-1, 5, 1)
-    y = atlagok[5:]
+    for mutato_nev, oszlop, egyseg in mutatok:
+        becsles = elorejelzes_szamitas(adatok[["Év", oszlop]].dropna(), oszlop=oszlop)
+        ev = becsles["ev"]
 
-    modell.fit(x, y, epochs=30, verbose=0)
-    kozep = atlagok.mean()
-    atlagok = atlagok - kozep
-
-    utolso_ot_ev = atlagok[-5:].reshape(1, 5, 1)
-    tipp = modell.predict(utolso_ot_ev, verbose=0).item() + kozep
-    ev = adatok["Év"].iloc[-1] + 1
-
-    print(f"\n{ev} becsült éves átlaga: {tipp:.2f} °C")
+        print(f"\nModellek összehasonlítása – {mutato_nev} (tesztidőszak: {becsles['teszt_idoszak']}):")
+        print(
+            f"  LSTM                | MAE: {becsles['lstm_mae']:.2f} {egyseg} | "
+            f"RMSE: {becsles['lstm_rmse']:.2f} {egyseg} | {ev} becslés: {becsles['lstm_becsles']:.2f} {egyseg}"
+        )
+        print(
+            f"  Lineáris regresszió | MAE: {becsles['lin_mae']:.2f} {egyseg} | "
+            f"RMSE: {becsles['lin_rmse']:.2f} {egyseg} | {ev} becslés: {becsles['lin_becsles']:.2f} {egyseg}"
+        )

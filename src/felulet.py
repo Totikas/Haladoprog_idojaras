@@ -1,4 +1,3 @@
-import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -37,37 +36,10 @@ def adatok_betoltese(varos):
 
 
 @st.cache_data(show_spinner=False)
-def elorejelzes(idosor):
-    from tensorflow import keras
-    from ltsm_elorejelzes import modell
+def elorejelzes(idosor, oszlop=HOMERSEKLET):
+    from ltsm_elorejelzes import elorejelzes_szamitas
 
-    evek = idosor["Év"].to_numpy()
-    atlagok = idosor[HOMERSEKLET].to_numpy(dtype=np.float32)
-
-    if len(atlagok) < 6 or not np.all(np.diff(evek[-5:]) == 1):
-        raise ValueError("A becsléshez több egymást követő év adata szükséges.")
-
-    # A tanítás és a becslés ugyanazt a középértéket használja.
-    kozep = atlagok.mean()
-    kozepre_igazitott = atlagok - kozep
-
-    cel_indexek = [
-        i for i in range(5, len(evek)) if evek[i] - evek[i - 5] == 5
-    ]
-    if not cel_indexek:
-        raise ValueError("Nincs hat egymást követő év a tanításhoz.")
-
-    x = np.array([kozepre_igazitott[i - 5:i] for i in cel_indexek])
-    y = kozepre_igazitott[cel_indexek]
-
-    friss_modell = keras.models.clone_model(modell)
-    friss_modell.compile(optimizer="adam", loss="mse")
-    friss_modell.fit(x.reshape(-1, 5, 1), y, epochs=30, verbose=0)
-
-    utolso_ot_ev = kozepre_igazitott[-5:].reshape(1, 5, 1)
-    becsles = friss_modell.predict(utolso_ot_ev, verbose=0).item() + kozep
-
-    return int(evek[-1]) + 1, float(becsles)
+    return elorejelzes_szamitas(idosor, oszlop=oszlop)
 
 
 st.set_page_config(page_title="Időjárási adatok", page_icon="🌦️", layout="wide")
@@ -177,37 +149,69 @@ with evszakos_ful:
         st.caption("A változás a későbbi és a korábbi időszak átlaga közötti különbség.")
 
 with becsles_ful:
-    st.write("A modell az utolsó öt éves átlaghőmérsékletből becsüli a következő évet.")
+    st.write("A modell az utolsó öt év adatai alapján becsüli a következő évet.")
+
+    becsles_mutatok = {
+        "Hőmérséklet": (HOMERSEKLET, "°C"),
+        "Csapadék": ("Éves csapadék (mm)", "mm"),
+        "Szél": ("Éves max. szélsebesség (km/h)", "km/h"),
+    }
+    valasztott_mutato = st.radio(
+        "Mutató", list(becsles_mutatok), horizontal=True, key="becsles_mutato"
+    )
 
     if st.button("Előrejelzés kiszámítása", type="primary"):
         st.session_state["becsles_inditva"] = True
 
     if st.session_state.get("becsles_inditva"):
-        idosor = eves[["Év", HOMERSEKLET]].dropna()
+        oszlop_nev, egyseg = becsles_mutatok[valasztott_mutato]
+        idosor = eves[["Év", oszlop_nev]].dropna()
 
         try:
             with st.spinner("A modell betanítása és a becslés kiszámítása…"):
-                ev, becsult_hofok = elorejelzes(idosor)
+                becsles = elorejelzes(idosor, oszlop=oszlop_nev)
         except ValueError as hiba:
             st.warning(str(hiba))
         else:
+            ev = becsles["ev"]
+            becsult_ertek = becsles["lstm_becsles"]
             utolso = idosor.iloc[-1]
-            st.metric(f"{ev} · Becsült éves átlag", f"{becsult_hofok:.2f} °C")
+            st.metric(
+                f"{ev} · Becsült érték ({valasztott_mutato.lower()})",
+                f"{becsult_ertek:.2f} {egyseg}",
+            )
 
             abra = go.Figure()
             abra.add_scatter(
                 x=idosor["Év"],
-                y=idosor[HOMERSEKLET],
+                y=idosor[oszlop_nev],
                 mode="lines",
-                name="Archív éves átlag",
+                name="Archív éves adat",
                 line=dict(color="#0EA5E9", width=3),
             )
             abra.add_scatter(
                 x=[int(utolso["Év"]), ev],
-                y=[float(utolso[HOMERSEKLET]), becsult_hofok],
+                y=[float(utolso[oszlop_nev]), becsult_ertek],
                 mode="lines+markers",
                 name="Modellbecslés",
                 line=dict(color="#F97316", dash="dash", width=3),
             )
-            abra.update_layout(xaxis_title="Év", yaxis_title=HOMERSEKLET)
+            abra.update_layout(xaxis_title="Év", yaxis_title=oszlop_nev)
             st.plotly_chart(abra, width="stretch")
+
+            st.subheader("Modellek összehasonlítása (teszthalmaz)")
+            st.caption(f"Tesztidőszak (utolsó 20%): {becsles['teszt_idoszak']}")
+            st.table([
+                {
+                    "Modell": "LSTM (neurális háló)",
+                    "MAE": f"{becsles['lstm_mae']:.2f} {egyseg}",
+                    "RMSE": f"{becsles['lstm_rmse']:.2f} {egyseg}",
+                    f"{ev} becslés": f"{becsles['lstm_becsles']:.2f} {egyseg}",
+                },
+                {
+                    "Modell": "Lineáris regresszió (baseline)",
+                    "MAE": f"{becsles['lin_mae']:.2f} {egyseg}",
+                    "RMSE": f"{becsles['lin_rmse']:.2f} {egyseg}",
+                    f"{ev} becslés": f"{becsles['lin_becsles']:.2f} {egyseg}",
+                },
+            ])
